@@ -28,8 +28,11 @@ import java.util.Map;
 public final class NewXHooks {
     private static final String SENTINEL_PREFIX = "xposed://";
     private static final int HANDLE_STATE_LIMIT = 2000;
+    private static final int REVEALED_QUOTE_LIMIT = 500;
+    private static final int OUTER_HIGHLIGHTED_LIMIT = 64;
     private static final float BADGE_START_PAD_DP = 3f;
     private static final float QUOTE_CORNER_RADIUS_DP = 12f;
+    private static final float HIDDEN_QUOTE_HEIGHT_DP = 44f;
 
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static volatile Application appContext;
@@ -48,10 +51,25 @@ public final class NewXHooks {
                 }
             };
 
-    // Main-thread scratch objects for highlight overlays.
+    private static final Map<String, Boolean> revealedQuotes =
+            new LinkedHashMap<String, Boolean>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                    return size() > REVEALED_QUOTE_LIMIT;
+                }
+            };
+
+    @SuppressWarnings("unchecked")
+    private static final WeakReference<Object>[] outerHighlightedQuotes = new WeakReference[OUTER_HIGHLIGHTED_LIMIT];
+    private static int outerHighlightedCursor;
+
+    // Main-thread scratch objects for highlight overlays and hidden quote placeholders.
     private static final Paint highlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Path clipPath = new Path();
     private static final RectF clipRect = new RectF();
+    private static FilterViews.Placeholder quotePlaceholder;
+    private static int quotePlaceholderBg;
+    private static float quotePlaceholderDensity;
     private static final kotlin.jvm.functions.Function1<Object, Object> HIGHLIGHT_POST_DRAW = scope -> {
         NewXCompose.drawContent(scope);
         drawHighlight(scope, 0f);
@@ -60,6 +78,10 @@ public final class NewXHooks {
     private static final kotlin.jvm.functions.Function1<Object, Object> HIGHLIGHT_QUOTE_DRAW = scope -> {
         NewXCompose.drawContent(scope);
         drawHighlight(scope, QUOTE_CORNER_RADIUS_DP);
+        return NewXCompose.unit();
+    };
+    private static final kotlin.jvm.functions.Function1<Object, Object> HIDDEN_QUOTE_DRAW = scope -> {
+        drawHiddenQuote(scope);
         return NewXCompose.unit();
     };
 
@@ -183,7 +205,7 @@ public final class NewXHooks {
 
             Object mod = NewXCompose.modifierCompanion();
             mod = NewXCompose.modifierSize(mod, totalWidthDp, heightDp);
-            mod = NewXCompose.modifierClickable(mod, () -> {
+            mod = NewXCompose.modifierClickable(mod, describe(info), () -> {
                 openSheet(handle);
                 return NewXCompose.unit();
             });
@@ -205,43 +227,154 @@ public final class NewXHooks {
      * or the original modifier otherwise.
      */
     public static Object onTimelinePost(Object postState, Object modifier) {
-        return filterPost(postState, modifier, 0f);
-    }
-
-    /**
-     * Hooked before the inner quote renderer call in NewX's quote composable.
-     * Returns null when the quote should be hidden, a rounded highlight Modifier when highlighted,
-     * or the original modifier otherwise.
-     */
-    public static Object onQuotePost(Object postState, Object modifier) {
-        return filterPost(postState, modifier, QUOTE_CORNER_RADIUS_DP);
-    }
-
-    private static Object filterPost(Object postState, Object modifier, float cornerRadiusDp) {
         try {
             if (postState == null || appContext == null) return modifier;
-            String rawHandle = NewXCompose.postAuthorHandle(postState);
-            if (rawHandle == null) return modifier;
-            String handle = HeaderBadges.normalizeHandle(rawHandle);
-            if (handle == null) return modifier;
+            Filters.Action action = evaluatePost(postState);
 
-            long userId = NewXCompose.postAuthorUserId(postState);
-            if (userId != 0L) Users.put(userId, handle);
+            Object quoted = NewXCompose.quotedPost(postState);
+            if (quoted != null) {
+                if (Settings.quoteAffectsPost()) {
+                    Filters.Action quotedAction = evaluatePost(quoted);
+                    if (action == Filters.Action.NONE) action = quotedAction;
+                } else {
+                    registerAuthor(quoted);
+                }
+            }
 
-            observe(handle);
-            AccountInfo info = Lookup.get(handle);
-            Filters.Action action = Filters.actionFor(info);
             if (action == Filters.Action.HIDE) return null;
             if (action == Filters.Action.HIGHLIGHT) {
-                return NewXCompose.modifierDrawWithContent(
-                        modifier,
-                        cornerRadiusDp > 0f ? HIGHLIGHT_QUOTE_DRAW : HIGHLIGHT_POST_DRAW);
+                if (quoted != null) markOuterHighlighted(quoted);
+                return NewXCompose.modifierDrawWithContent(modifier, HIGHLIGHT_POST_DRAW);
             }
             return modifier;
         } catch (Throwable t) {
             Log.e(Hooks.TAG, "Failed to filter NewX post", t);
             return modifier;
         }
+    }
+
+    /**
+     * Hooked before the inner quote renderer call in NewX's quote composable.
+     * Returns null when the quote is hidden (emitting a tap-to-reveal placeholder bar into composer),
+     * a rounded highlight Modifier when highlighted, or the original modifier otherwise.
+     */
+    public static Object onQuotePost(Object postState, Object modifier, Object composer) {
+        try {
+            if (postState == null || appContext == null) return modifier;
+            String handle = registerAuthor(postState);
+            if (handle == null) return modifier;
+
+            observe(handle);
+            // Outer timeline post is already highlighted (either directly or via quote_scope=post);
+            // skip nested styling on this quote card, while still filtering quotes inside focal posts.
+            if (isOuterHighlighted(postState)) return modifier;
+
+            AccountInfo info = Lookup.get(handle);
+            Filters.Action action = Filters.actionFor(info);
+            if (action == Filters.Action.HIDE) {
+                String key = quoteKey(postState, handle);
+                if (isQuoteRevealed(key)) return modifier;
+                Object mod = NewXCompose.modifierFillMaxWidth(modifier);
+                mod = NewXCompose.modifierSize(mod, Float.NaN, HIDDEN_QUOTE_HEIGHT_DP);
+                mod = NewXCompose.modifierClickable(mod, "Show hidden quoted post", () -> {
+                    revealQuote(key, handle);
+                    return NewXCompose.unit();
+                });
+                mod = NewXCompose.modifierDrawWithContent(mod, HIDDEN_QUOTE_DRAW);
+                NewXCompose.emitBox(mod, composer);
+                return null;
+            }
+            if (action == Filters.Action.HIGHLIGHT) {
+                return NewXCompose.modifierDrawWithContent(modifier, HIGHLIGHT_QUOTE_DRAW);
+            }
+            return modifier;
+        } catch (Throwable t) {
+            Log.e(Hooks.TAG, "Failed to filter NewX quote post", t);
+            return modifier;
+        }
+    }
+
+    private static Filters.Action evaluatePost(Object postState) {
+        String handle = registerAuthor(postState);
+        if (handle == null) return Filters.Action.NONE;
+        observe(handle);
+        return Filters.actionFor(Lookup.get(handle));
+    }
+
+    private static String registerAuthor(Object postState) {
+        String rawHandle = NewXCompose.postAuthorHandle(postState);
+        if (rawHandle == null) return null;
+        String handle = HeaderBadges.normalizeHandle(rawHandle);
+        if (handle == null) return null;
+        long userId = NewXCompose.postAuthorUserId(postState);
+        if (userId != 0L) Users.put(userId, handle);
+        return handle;
+    }
+
+    private static String quoteKey(Object postState, String handle) {
+        String entryId = NewXCompose.postEntryId(postState);
+        return entryId != null && !entryId.isEmpty() ? entryId + "|" + handle : handle;
+    }
+
+    private static boolean isQuoteRevealed(String key) {
+        synchronized (revealedQuotes) {
+            return revealedQuotes.containsKey(key);
+        }
+    }
+
+    private static void revealQuote(String key, String handle) {
+        synchronized (revealedQuotes) {
+            revealedQuotes.put(key, Boolean.TRUE);
+        }
+        onAccountUpdated(handle);
+    }
+
+    private static void markOuterHighlighted(Object quoted) {
+        synchronized (outerHighlightedQuotes) {
+            for (WeakReference<Object> ref : outerHighlightedQuotes) {
+                if (ref != null && ref.get() == quoted) return;
+            }
+            outerHighlightedQuotes[outerHighlightedCursor] = new WeakReference<>(quoted);
+            outerHighlightedCursor = (outerHighlightedCursor + 1) % OUTER_HIGHLIGHTED_LIMIT;
+        }
+    }
+
+    private static boolean isOuterHighlighted(Object quoted) {
+        synchronized (outerHighlightedQuotes) {
+            for (WeakReference<Object> ref : outerHighlightedQuotes) {
+                if (ref != null && ref.get() == quoted) return true;
+            }
+            return false;
+        }
+    }
+
+    private static void clearOuterHighlighted() {
+        synchronized (outerHighlightedQuotes) {
+            for (int i = 0; i < OUTER_HIGHLIGHTED_LIMIT; i++) outerHighlightedQuotes[i] = null;
+            outerHighlightedCursor = 0;
+        }
+    }
+
+    private static void drawHiddenQuote(Object scope) {
+        Object version = settingsVersionState;
+        if (version != null) NewXCompose.readIntState(version);
+        Context ctx = currentContext();
+        Canvas canvas = NewXCompose.nativeCanvas(scope);
+        if (ctx == null || canvas == null) return;
+        long size = NewXCompose.drawSize(scope);
+        int w = Math.round(Float.intBitsToFloat((int) (size >>> 32)));
+        int h = Math.round(Float.intBitsToFloat((int) size));
+        if (w <= 0 || h <= 0) return;
+
+        int bg = Ui.themeBackground(ctx);
+        float density = ctx.getResources().getDisplayMetrics().density;
+        if (quotePlaceholder == null || quotePlaceholderBg != bg || quotePlaceholderDensity != density) {
+            quotePlaceholder = new FilterViews.Placeholder(ctx, 0);
+            quotePlaceholderBg = bg;
+            quotePlaceholderDensity = density;
+        }
+        quotePlaceholder.setBounds(0, 0, w, h);
+        quotePlaceholder.draw(canvas);
     }
 
     private static void drawBadge(Object scope, BadgeDrawable badge, float startPadDp, float totalWidthDp) {
@@ -341,6 +474,10 @@ public final class NewXHooks {
     }
 
     private static void bumpSettingsVersion() {
+        synchronized (revealedQuotes) {
+            revealedQuotes.clear();
+        }
+        clearOuterHighlighted();
         Object state = settingsVersionState;
         if (state == null) return;
         Runnable update = () -> {
@@ -371,6 +508,7 @@ public final class NewXHooks {
 
     private static String badgeKey(Context ctx, AccountInfo info) {
         Settings.Badge b = Settings.badge();
+        String country = info.country();
         return b.size.ordinal()
                 + (b.background ? "b" : "")
                 + (b.flags ? "f" : "")
@@ -378,13 +516,14 @@ public final class NewXHooks {
                 + (b.vpn ? "v" : "")
                 + (b.info ? "i" : "")
                 + (Ui.isDark(ctx) ? "D" : "L")
-                + "|" + (info.location == null ? "" : info.location)
+                + "|" + (country == null ? "" : country)
                 + "|" + (info.source == null ? "" : info.source)
                 + "|" + (info.hasLocationWarning() ? "1" : "0");
     }
 
     private static String describe(AccountInfo info) {
-        return info.location != null ? "Account based in " + info.location : "Account details";
+        String country = info.country();
+        return country != null ? "Account based in " + country : "Account details";
     }
 
     private static void watchHostTheme(Application app) {

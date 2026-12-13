@@ -285,8 +285,12 @@ val newXAccountBadgesPatch = bytecodePatch(
             .fieldForToStringLabel("FocalPostState(timelinePostState=", Opcode.IGET_OBJECT).type
         val availablePostClass = NewXAvailablePostToStringFingerprint.originalClassDef
         val availablePostType = availablePostClass.type
+        val postEntryIdField = NewXAvailablePostToStringFingerprint.originalMethod
+            .fieldForToStringLabel("AvailablePost(entryId=", Opcode.IGET_OBJECT)
         val postAuthorField = NewXAvailablePostToStringFingerprint.originalMethod
             .fieldForToStringLabel(", author=", Opcode.IGET_OBJECT)
+        val quotedPostField = NewXAvailablePostToStringFingerprint.originalMethod
+            .fieldForToStringLabel(", quotePostState=", Opcode.IGET_OBJECT)
 
         val (userIdOwner, userGetIdMethod) = findInterfaceMethod(postAuthorField.type) { m ->
             m.name == "getId" && m.parameterTypes.isEmpty()
@@ -379,6 +383,18 @@ val newXAccountBadgesPatch = bytecodePatch(
         // Distinguish Modifier.drawWithContent from Modifier.drawBehind: its node does not call drawContent().
         val drawWithContentMethod = resolveDrawWithContent(drawScopeClass.type, drawContentMethod)
         val modifierSizeMethod = NewXModifierSizeFingerprint.originalMethod
+        val modifierFillMaxWidthMethod = requireOne(
+            "Modifier.fillMaxWidth(Float)",
+            classDefBy(modifierSizeMethod.definingClass).methods.filter { m ->
+                AccessFlags.STATIC.isSet(m.accessFlags) &&
+                    m.returnType == MODIFIER &&
+                    m.parameterTypes.map { it.toString() } == listOf(MODIFIER, "F") &&
+                    m.instructionList.any { insn ->
+                        insn.opcode == Opcode.SGET_OBJECT &&
+                            insn.getReference<FieldReference>()?.name == "Horizontal"
+                    }
+            },
+        )
         val modifierClickableMethod = NewXModifierClickableFingerprint.originalMethod
         val boxMethod = NewXBoxFingerprint.originalMethod
 
@@ -453,6 +469,17 @@ val newXAccountBadgesPatch = bytecodePatch(
                 return-object v0
             """,
         )
+        composeBridge.replaceBridge(
+            "modifierFillMaxWidth",
+            localRegisters = 1,
+            smali = """
+                check-cast p0, $MODIFIER
+                const/high16 v0, 0x3f800000
+                invoke-static { p0, v0 }, ${modifierFillMaxWidthMethod.definingClass}->${modifierFillMaxWidthMethod.name}($MODIFIER${"F"})$MODIFIER
+                move-result-object v0
+                return-object v0
+            """,
+        )
         val clickableParams = modifierClickableMethod.parameterTypes.joinToString("")
         composeBridge.replaceBridge(
             "modifierClickable",
@@ -461,11 +488,11 @@ val newXAccountBadgesPatch = bytecodePatch(
                 check-cast p0, $MODIFIER
                 move-object v0, p0
                 const/4 v1, 0x1
-                const/4 v2, 0x0
+                move-object v2, p1
                 const/4 v3, 0x0
                 const/4 v4, 0x0
-                move-object v5, p1
-                const/16 v6, 0xf
+                move-object v5, p2
+                const/16 v6, 0xd
                 invoke-static/range { v0 .. v6 }, ${modifierClickableMethod.definingClass}->${modifierClickableMethod.name}($clickableParams)$MODIFIER
                 move-result-object v0
                 return-object v0
@@ -590,6 +617,34 @@ val newXAccountBadgesPatch = bytecodePatch(
                 if-eqz v0, :none
                 invoke-interface { v0 }, $usernameOwner->${userFormattedHandleMethod.name}()$STRING
                 move-result-object v0
+                return-object v0
+                :none
+                const/4 v0, 0x0
+                return-object v0
+            """,
+        )
+        composeBridge.replaceBridge(
+            "postEntryId",
+            localRegisters = 1,
+            smali = """
+                instance-of v0, p0, $availablePostType
+                if-eqz v0, :none
+                check-cast p0, $availablePostType
+                iget-object v0, p0, $availablePostType->${postEntryIdField.name}:${postEntryIdField.type}
+                return-object v0
+                :none
+                const/4 v0, 0x0
+                return-object v0
+            """,
+        )
+        composeBridge.replaceBridge(
+            "quotedPost",
+            localRegisters = 1,
+            smali = """
+                instance-of v0, p0, $availablePostType
+                if-eqz v0, :none
+                check-cast p0, $availablePostType
+                iget-object v0, p0, $availablePostType->${quotedPostField.name}:${quotedPostField.type}
                 return-object v0
                 :none
                 const/4 v0, 0x0
@@ -888,7 +943,8 @@ private fun BytecodePatchContext.patchQuotePostWrapper(timelinePostStateType: St
             """
             move-object/16 v$scratch, v${regs[0]}
             move-object/16 v${scratch + 1}, v${regs[2]}
-            invoke-static/range { v$scratch .. v${scratch + 1} }, $NEWX_HOOKS_CLASS->onQuotePost(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+            move-object/16 v${scratch + 2}, v${regs[3]}
+            invoke-static/range { v$scratch .. v${scratch + 2} }, $NEWX_HOOKS_CLASS->onQuotePost(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
             move-result-object v${scratch + 2}
             if-eqz v${scratch + 2}, :skip_quote
             check-cast v${scratch + 2}, $MODIFIER

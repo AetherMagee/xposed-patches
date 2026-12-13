@@ -45,8 +45,12 @@ public final class NewXCompose {
         return modifier;
     }
 
+    public static Object modifierFillMaxWidth(Object modifier) {
+        return modifier;
+    }
+
     /** Modifier.clickable(onClick = onClick). */
-    public static Object modifierClickable(Object modifier, Function0<?> onClick) {
+    public static Object modifierClickable(Object modifier, String label, Function0<?> onClick) {
         return modifier;
     }
 
@@ -95,6 +99,14 @@ public final class NewXCompose {
 
     /** Returns AvailablePost.author.formattedUsername ("@handle"), or null if not AvailablePost. */
     public static String postAuthorHandle(Object postState) {
+        return null;
+    }
+
+    public static String postEntryId(Object postState) {
+        return null;
+    }
+
+    public static Object quotedPost(Object postState) {
         return null;
     }
 }

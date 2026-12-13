@@ -50,7 +50,7 @@ final class Ui {
         return Color.luminance(themeBackground(context)) <= 0.5f;
     }
 
-    private static int themeBackground(Context context) {
+    static int themeBackground(Context context) {
         // NewX renders its in-app theme (Light / Dim / Lights Out) in Compose and stores it in
         // "<pkg>_preferences" rather than changing the Activity's XML window background.
         if (Hooks.aboutFields() != null) {

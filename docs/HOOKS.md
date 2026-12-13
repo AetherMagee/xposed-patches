@@ -76,12 +76,14 @@ obfuscated identifiers.
 - Timeline posts: `com.x.urt.items.post.r6.a` (`j6.a` in 12.43.0), default method on
   `TimelinePostState` (resolved from `FocalPostState.toString()` `"FocalPostState(timelinePostState="`).
   Entry hook registers author `userId -> handle` from `AvailablePost` (`m6`, `"AvailablePost(entryId="`,
-  `", author="`), hides by returning before `startReplaceGroup` (hiding content, divider and autoplay
-  together without affecting focal posts), or wraps `Modifier` with `Modifier.drawWithContent` for highlights.
+  `", author="`, `", quotePostState="`), also evaluates the quoted post when `quote_scope=post`,
+  hides by returning before `startReplaceGroup` (hiding content, divider and autoplay together without
+  affecting focal posts), or wraps `Modifier` with `Modifier.drawWithContent` for highlights.
 - Quoted posts: `com.x.ui.common.post.replycontext.c.g` (`com.x.signing.e.h` in 12.43.0, R8-merged),
   fingerprinted structurally across `com.x.*` by `(TimelinePostState, Z, Modifier, Composer, I[, I])V`
   reading `com.x.urt.linger.*` and making 2 calls to the inner quote renderer. Wrapping/skipping both
-  inner calls hides or highlights quote cards (with 12dp rounded clipping) independently of outer posts.
+  inner calls highlights quote cards (12dp rounded clipping) or renders a clickable 44dp
+  `FilterViews.Placeholder` (`"Quoted post hidden · Show"`) independently of outer posts.
 
 ## Passive engagement & posts-seen stats
 - `com.x.scribing.i1.k(LogEvent, boolean)` (`c1.j` in 12.43.0): fingerprinted by
