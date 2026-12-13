@@ -34,9 +34,6 @@ fall back to X's own "About this account" query, sent through the app's own sign
 client. Fresh English results are contributed back to the cache, like the extension does.
 Results are cached on the device for 60 days.
 
-Badges show what X reports, not anyone's live location or the device used for a post. A
-location warning is not proof of VPN use.
-
 ### Privacy
 
 With the community cache on (default, can be turned off in settings), the handles of
