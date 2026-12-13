@@ -115,6 +115,7 @@ final class SettingsScreen {
         clear.setBackground(ui.rowBackground());
         clear.setOnClickListener(v -> {
             Lookup.clear();
+            HeaderBadges.refreshAll();
             clear.setText("Cleared");
             clear.setTextColor(ui.secondary);
         });
