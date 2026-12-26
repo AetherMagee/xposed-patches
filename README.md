@@ -9,8 +9,9 @@ country filters to the X (Twitter) Android app.
 Add this repository as a patch source in Morphe Manager:
 https://morphe.software/add-source?github=AetherMagee/xposed-patches
 
-Then patch X `12.19.1-release.0` or NewX (`12.43.0-prod.01` / `12.50.0-prod.01`, the APKM from
-APKMirror). Works on its own and alongside [piko](https://github.com/crimera/piko).
+Then patch the APKM from APKMirror for X `12.19.1-release.0` or NewX
+(`12.43.0-prod.01`, `12.50.0-prod.01` or `12.53.0-prod.01`).
+Works on its own and alongside [piko](https://github.com/crimera/piko).
 
 ## Features
 
